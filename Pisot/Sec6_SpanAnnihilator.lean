@@ -5,6 +5,7 @@ import Mathlib.Topology.UrysohnsLemma
 noncomputable section
 namespace Pisot
 open Set Function Topology
+open scoped Classical
 variable {d : ℕ} (S : Setting d)
 /-- §5–6, Lemma 6.1 [le:span]. Rational function field of the lattice group algebra. -/
 abbrev RatFuncField (d : ℕ) := FractionRing (Laurent d)
@@ -40,12 +41,434 @@ def mass (η : Chain d) (F : Family S) (x : ℝ) : ℝ := by
 def FiniteRecords {Y : Type*} (Q : Y → PointMeasure) :=
   ∀ R : ℝ, 0 < R → {w : ℝ → ℝ | ∃ y x, (Q y).1 x ≠ 0 ∧
     w = (Icc (-R) R).indicator (fun z => (Q y).1 (z+x))}.Finite
+private theorem ht_add (p q : Lattice d) : ht S (p+q) = ht S p + ht S q := by
+  simp [ht, height, mul_add, Finset.sum_add_distrib]
+
+private theorem ht_sub (p q : Lattice d) : ht S (p-q) = ht S p - ht S q := by
+  simp [ht, height, mul_sub, Finset.sum_sub_distrib]
+
+private theorem ht_injective : Injective (ht S) := by
+  intro p q he
+  have h := Fintype.linearIndependent_iffₛ.mp (independent S).1
+    (fun i => (p i : ℚ)) (fun i => (q i : ℚ))
+    (by simpa [ht,height,Rat.smul_def,mul_comm] using he)
+  funext i
+  have hi : (p i : ℚ) = q i := h i
+  exact_mod_cast hi
+
+private theorem radius_bound {η : Chain d} {i : Fin d} {q : Lattice d}
+    (hq : q ∈ (η i).support) : |ht S q| ≤ shiftRadius S η :=
+  Finset.le_sup' (fun q => |ht S q|) (Finset.mem_insert_of_mem
+    (Finset.mem_biUnion.mpr ⟨i,Finset.mem_univ _,hq⟩))
+
+private abbrev MassIndex (η : Chain d) :=
+  Fin (rank S) × (Σ i : Fin d, {q // q ∈ (η i).support})
+
+private def contributes (η : Chain d) (F : Family S) (x : ℝ) (j : MassIndex S η) :=
+  (x-ht S j.2.2.1,j.2.1) ∈ ((F.1 j.1).1 0).1
+
+private def sumWeights (η : Chain d) (mask : MassIndex S η → Bool) : ℝ :=
+  ∑ j, if mask j then ((η j.2.1 j.2.2.1 : ℚ) : ℝ) else 0
+
+private theorem mass_weights (η : Chain d) (F : Family S) (x : ℝ) :
+    mass S η F x = sumWeights S η (fun j => @decide (contributes S η F x j) (Classical.propDecidable _)) := by
+  classical
+  simp only [sumWeights, Fintype.sum_prod_type, Fintype.sum_sigma, decide_eq_true_eq,
+    contributes, mass, Finsupp.sum]
+  congr! 2 with r i
+  exact Finset.sum_subtype _ (fun _ => Iff.rfl) _
+
+private theorem atom_source {η : Chain d} {F : Family S} {x : ℝ}
+    (hn : mass S η F x ≠ 0) : ∃ j, contributes S η F x j := by
+  classical
+  by_contra! h
+  apply hn
+  rw [mass_weights]
+  simp [sumWeights,h]
+
+private theorem mass_locallyFinite (η : Chain d) (F : Family S) (a b : ℝ) :
+    {x ∈ Icc a b | mass S η F x ≠ 0}.Finite := by
+  classical
+  let starts (j : MassIndex S η) := {v | (v,j.2.1) ∈ ((F.1 j.1).1 0).1 ∧
+    v ∈ Ico (a-ht S j.2.2.1) (b-ht S j.2.2.1+1)}
+  have hs (j) : (starts j).Finite := (markedData S (F.1 j.1) 0 0).2 _ _ _
+  apply (finite_iUnion (fun j => (hs j).image (fun v => v + ht S j.2.2.1))).subset
+  rintro x ⟨hx,hn⟩
+  obtain ⟨j,hj⟩ := atom_source S hn
+  exact mem_iUnion.mpr ⟨j,_,⟨hj,by linarith [hx.1],by linarith [hx.2]⟩,sub_add_cancel _ _⟩
+
+private def familyMass (η : Chain d) (F : Family S) : PointMeasure :=
+  ⟨mass S η F,mass_locallyFinite S η F⟩
+
+private theorem mass_records (η : Chain d) : FiniteRecords (familyMass S η) := by
+  classical
+  intro R hR
+  obtain ⟨θ,hθ⟩ := contraction S
+  obtain ⟨C,hC⟩ := transverse S θ hθ
+  let D := shiftRadius S η
+  have hD : 0 ≤ D := (abs_nonneg _).trans (Finset.le_sup' (fun p => |ht S p|) (Finset.mem_insert_self _ _))
+  obtain ⟨offsets, hoff⟩ := (samePhase S θ C hC).2.1 (R+2*D) (by linarith)
+  let pos := fun t : MassIndex S η × MassIndex S η × offsets =>
+    t.2.2.1 + ht S t.2.1.2.2.1 - ht S t.1.2.2.1
+  let P := range pos
+  let W := range (sumWeights S η)
+  letI : Finite P := Set.finite_range pos
+  letI : Finite W := Set.finite_range _
+  let encode := fun m : P → W => fun z : ℝ => if hz : z ∈ P then (m ⟨z,hz⟩).1 else 0
+  apply (Set.finite_range encode).subset
+  rintro _ ⟨F,x,hx,rfl⟩
+  obtain ⟨j,hj⟩ := atom_source S hx
+  let w := (Icc (-R) R).indicator (fun z => mass S η F (z+x))
+  have hw (z : ℝ) : w z ∈ W := by
+    by_cases hz : z ∈ Icc (-R) R
+    · simpa only [w,indicator_of_mem hz] using (show mass S η F (z+x) ∈ W from ⟨_,(mass_weights S η F (z+x)).symm⟩)
+    · exact ⟨fun _ => false, by simp [sumWeights,w,hz]⟩
+  refine ⟨fun z => ⟨_,hw z⟩,funext fun z => ?_⟩
+  change (if hz : z ∈ P then w z else 0) = w z
+  split_ifs with hz
+  · rfl
+  by_contra hn
+  apply hz
+  have hin : z ∈ Icc (-R) R := by by_contra h; exact hn (indicator_of_notMem h _).symm
+  obtain ⟨k,hk⟩ := atom_source S (F := F) (η := η) (x := z+x)
+    (by simpa only [w,indicator_of_mem hin,ne_comm] using hn)
+  let a := x-ht S j.2.2.1
+  let b := z+x-ht S k.2.2.1
+  have hphase : phase0 S (F.1 k.1) = phase0 S (F.1 j.1) := congrFun (F.2.1 k.1 j.1) 0
+  have hdif : b-a ∈ offsets := hoff _ _ hphase b ⟨_,hk⟩ a ⟨_,hj⟩ (by
+    have hj' := abs_le.mp (radius_bound S j.2.2.2)
+    have hk' := abs_le.mp (radius_bound S k.2.2.2)
+    dsimp [a,b,D] at *
+    rw [abs_le]
+    constructor <;> linarith [hin.1,hin.2])
+  exact ⟨(j,k,⟨b-a,hdif⟩),by dsimp [pos,a,b]; ring⟩
+
+private theorem start_succ (x : ℤ → Fin d) (n : ℤ) :
+    start S.h x (n+1) = start S.h x n + S.h (x n) := by
+  cases n with
+  | ofNat n =>
+    change lengthH _ (block x 0 (n+1)) = lengthH _ (block x 0 n) + _
+    simp [block,lengthH,List.range_succ]
+  | negSucc n =>
+    cases n with
+    | zero => simp [start,block,lengthH]
+    | succ n =>
+      change -lengthH _ (block x _ (n+1)) = -lengthH _ (block x _ ((n+1)+1)) + _
+      rw [show block x (-(↑(n+1)+1)) ((n+1)+1) =
+          x (-(↑(n+1)+1)) :: block x (-(↑n+1)) (n+1) by
+        unfold block
+        rw [List.range_succ_eq_map (n := n+1)]
+        simp only [bind_pure_comp, Functor.map, List.map_cons,List.map_map,Nat.cast_zero,add_zero]
+        congr 1
+        apply List.map_congr_left
+        intro k _
+        dsimp
+        congr 1
+        omega]
+      simp [lengthH,show Int.negSucc (n+1) = -(↑(n+1)+1 : ℤ) by omega]
+
+private theorem start_mono (x : ℤ → Fin d) : StrictMono (start S.h x) :=
+  strictMono_int_of_lt_succ fun n => by rw [start_succ]; linarith [S.hl.1 (x n)]
+
+private theorem start_cont (n : ℤ) : Continuous (fun x : ℤ → Fin d => start S.h x n) := by
+  have aux (I : List ℕ) (j : ℤ) : Continuous (fun x : ℤ → Fin d =>
+      (I.map (fun k : ℕ => S.h (x (j+(k:ℤ))))).sum) := by
+    induction I with
+    | nil => exact continuous_const
+    | cons k ks ih =>
+      exact ((continuous_of_discreteTopology (f := S.h)).comp (continuous_apply (j+(k:ℤ)))).add ih
+  cases n with
+  | ofNat n => exact (by simpa only [start,block,lengthH,bind_pure_comp,Functor.map,List.map_map,Function.comp_def] using aux (List.range n) 0)
+  | negSucc n => exact (by simpa only [start,block,lengthH,bind_pure_comp,Functor.map,List.map_map,Function.comp_def] using (aux (List.range (n+1)) (-(n+1 : ℤ))).neg)
+
+private theorem start_escape (B : ℝ) :
+    ∃ N : ℕ, ∀ (x : ℤ → Fin d) (n : ℤ), |start S.h x n| ≤ B → n ∈ Finset.Icc (-(N:ℤ)) N := by
+  classical
+  let m := minTile S
+  have hm : 0 < m := (Finset.lt_inf'_iff _).mpr fun i _ => S.hl.1 i
+  have hmin (i) : m ≤ S.h i := Finset.inf'_le _ (Finset.mem_univ i)
+  obtain ⟨N,hN⟩ := exists_nat_gt (B/m)
+  refine ⟨N,fun x n hn => ?_⟩
+  have hmono : Monotone (fun k : ℤ => start S.h x k - (k:ℝ)*m) :=
+    monotone_int_of_le_succ fun k => by rw [start_succ]; push_cast; nlinarith [hmin (x k)]
+  have hzero : start S.h x 0 = 0 := rfl
+  have hB := (div_lt_iff₀ hm).mp hN
+  simp only [Finset.mem_Icc]
+  by_contra! h
+  by_cases hn' : 0 ≤ n
+  · have hh := hmono hn'
+    simp [hzero] at hh
+    have hu : (N : ℤ) < n := h (by omega)
+    have hu' : (N:ℝ) < n := by exact_mod_cast hu
+    nlinarith [mul_lt_mul_of_pos_right hu' hm, (abs_le.mp hn).2]
+  · have hh := hmono (le_of_not_ge hn')
+    simp [hzero] at hh
+    have hl : n < -(N : ℤ) := by omega
+    have hl' : (n:ℝ) < -(N:ℝ) := by exact_mod_cast hl
+    nlinarith [mul_lt_mul_of_pos_right hl' hm, (abs_le.mp hn).1]
+
+private def tileTerm (T : Tiles d) (i : Fin d) (u a : ℝ) (f : C(ℝ,ℝ)) (x : ℝ) : ℝ := by
+  classical exact if (x-u,i) ∈ T then a * f x else 0
+
+private theorem layout_sum (x : ℤ → Fin d) (s u a : ℝ) (i : Fin d) (f : C(ℝ,ℝ))
+    (I : Finset ℤ) (hI : ∀ n, f (start S.h x n-s+u) ≠ 0 → n ∈ I) :
+    ∑ᶠ z, tileTerm (layout S.h x s) i u a f z =
+      ∑ n ∈ I, if x n = i then a*f (start S.h x n-s+u) else 0 := by
+  classical
+  let loc := fun n => start S.h x n-s+u
+  have hinj : Injective loc := fun n m h => (start_mono S x).injective (by dsimp [loc] at h; linarith)
+  rw [finsum_eq_sum_of_support_subset _ (s := I.image loc) (by
+    intro z hz
+    change tileTerm _ _ _ _ _ z ≠ 0 at hz
+    simp only [tileTerm,ne_eq,ite_eq_right_iff,not_forall] at hz
+    obtain ⟨⟨n,hn⟩,hne⟩ := hz
+    have he : z = loc n := by dsimp [loc]; linarith [congrArg Prod.fst hn]
+    subst z
+    exact Finset.mem_image.mpr ⟨n,hI n (right_ne_zero_of_mul hne),rfl⟩)]
+  rw [Finset.sum_image hinj.injOn]
+  apply Finset.sum_congr rfl
+  intro n hn
+  have iff' : (loc n-u,i) ∈ layout S.h x s ↔ x n = i := by
+    constructor
+    · rintro ⟨m,hm⟩
+      have he : loc n = loc m := by dsimp [loc] at *; linarith [congrArg Prod.fst hm]
+      simpa [hinj he] using (congrArg Prod.snd hm).symm
+    · intro he
+      exact ⟨n,Prod.ext (by dsimp [loc]; ring) he.symm⟩
+  simp only [tileTerm,iff']
+  rfl
+
+private theorem tileSum_continuous (i : Fin d) (u a : ℝ) (f : C(ℝ,ℝ))
+    (hf : HasCompactSupport (⇑f)) :
+    Continuous (fun P : Hull S.σ S.h => ∑ᶠ x, tileTerm P.1 i u a f x) := by
+  classical
+  apply continuous_coinduced_dom.mpr
+  rw [continuous_iff_continuousAt]
+  intro z
+  obtain ⟨lo,hlo⟩ := hf.bddBelow
+  obtain ⟨hi,hhi⟩ := hf.bddAbove
+  obtain ⟨N,hN⟩ := start_escape S (|lo|+|hi|+|u|+|z.2|+2)
+  let I := Finset.Icc (-(N:ℤ)) N
+  let finiteSum := fun w : Omega S.σ × ℝ => ∑ n ∈ I,
+    if w.1.1 n = i then a*f (start S.h w.1.1 n-w.2+u) else 0
+  have hcont : Continuous finiteSum := by
+    apply continuous_finset_sum
+    intro n _
+    have hlabel : Continuous (fun w : Omega S.σ × ℝ => w.1.1 n) :=
+      (continuous_apply n).comp (continuous_subtype_val.comp continuous_fst)
+    have hw := (continuous_of_discreteTopology (f := fun j : Fin d => if j = i then a else 0)).comp hlabel
+    have hs : Continuous (fun w : Omega S.σ × ℝ => start S.h w.1.1 n) := (start_cont S n).comp (continuous_subtype_val.comp (continuous_fst (Y := ℝ)))
+    simpa only [Function.comp_def,ite_mul,zero_mul] using
+      hw.mul (f.continuous.comp ((hs.sub continuous_snd).add continuous_const))
+  apply hcont.continuousAt.congr
+  filter_upwards [(isOpen_Ioo.preimage continuous_snd).mem_nhds
+    (show z.2 ∈ Ioo (z.2-1) (z.2+1) from ⟨by linarith,by linarith⟩)] with w hw
+  change _ = ∑ᶠ x, tileTerm (layout S.h w.1.1 w.2) i u a f x
+  symm
+  apply layout_sum
+  intro n hn
+  apply hN
+  have hmem : start S.h w.1.1 n-w.2+u ∈ tsupport (⇑f) := subset_closure hn
+  rw [abs_le]
+  constructor <;> linarith [hlo hmem,hhi hmem,hw.1,hw.2,le_abs_self lo,neg_abs_le lo,
+    le_abs_self hi,neg_abs_le hi,le_abs_self u,neg_abs_le u,le_abs_self z.2,neg_abs_le z.2]
+
+private theorem vertex_exists (P : Hull S.σ S.h) : (vertices P.1).Nonempty := by
+  obtain ⟨x,s,h⟩ := P.2
+  rw [h]
+  exact ⟨_,x.1 0,0,rfl⟩
+
+private theorem coeff_sum {ι : Type*} (I : Finset ι) (D : ι → Laurent d) (p : Lattice d) :
+    (∑ j ∈ I, D j) p = ∑ j ∈ I, D j p := Finsupp.finset_sum_apply _ _ _
+
+private theorem path_coefficient (B : FamilyPair S) {o : ℝ}
+    (ho : ∃ r, o ∈ vertices (rowTiles S B 0 r)) (r : Row S) (l u : ℝ)
+    (i : Fin d) (p : Lattice d) :
+    rowPath S (rowTiles S B 0 r) o l u i p =
+      (if (o+ht S p,i) ∈ selected S (rowTiles S B 0 r) l u then (1:ℚ) else 0) := by
+  classical
+  let T := selected S (rowTiles S B 0 r) l u
+  letI : Fintype T := ((liftData S B o ho).2 r l u).fintype
+  have he (e : T) : ht S (liftAt S o e.1.1) = e.1.1-o :=
+    (liftData S B o ho).1 r _ ⟨_,e.2.1⟩
+  have hterm (e : T) : ((Pi.single e.1.2 (mon (liftAt S o e.1.1)) : Chain d) i) p =
+      if e.1 = (o+ht S p,i) then 1 else 0 := by
+    have hpos : liftAt S o e.1.1 = p ↔ e.1.1 = o+ht S p := by
+      rw [← (ht_injective S).eq_iff,he]
+      constructor <;> intro h <;> linarith
+    by_cases hi : i = e.1.2
+    · simp [Pi.single_apply,hi,mon,Finsupp.single_apply,hpos,Prod.ext_iff]
+    · simp [hi,Prod.ext_iff,Ne.symm hi]
+  change ((∑ᶠ e : T, (Pi.single e.1.2 (mon (liftAt S o e.1.1)) : Chain d)) i) p = _
+  rw [finsum_eq_sum_of_fintype,Finset.sum_apply,coeff_sum]
+  simp_rw [hterm]
+  by_cases h : (o+ht S p,i) ∈ T
+  · rw [if_pos h,Finset.sum_eq_single (⟨_,h⟩ : T)]
+    · simp
+    · intro e _ he
+      simp [show e.1 ≠ (o+ht S p,i) from fun he' => he (Subtype.ext he')]
+    · simp
+  · rw [if_neg h]
+    apply Finset.sum_eq_zero
+    intro e _
+    have hn : e.1 ≠ (o+ht S p,i) := fun he => h (he ▸ e.2)
+    simp only [if_neg hn]
+
+private theorem mass_fiber (η : Chain d) (ha : Annihilates S η) (F G : Family S)
+    (heq : familyPhase S F = familyPhase S G) : mass S η F = mass S η G := by
+  classical
+  let B : FamilyPair S := ⟨F,G,heq⟩
+  let r₀ : Fin (rank S) := ⟨0,(rankExists S).choose_spec.1⟩
+  obtain ⟨o,ho⟩ := vertex_exists S ((F.1 r₀).1 0)
+  have hbase : ∃ r, o ∈ vertices (rowTiles S B 0 r) := ⟨(false,r₀),ho⟩
+  obtain ⟨m,ε,C,_,_,_,_,hm⟩ := matching S
+  let W := 2*S.ρ^m*maxTile S
+  let D := shiftRadius S η
+  funext x
+  have hD : 0 ≤ D := (abs_nonneg _).trans (Finset.le_sup' (fun p => |ht S p|) (Finset.mem_insert_self _ _))
+  obtain ⟨a,b,hab,_,hb,hmatch₁⟩ := (hm B).2.1 (x-D-W-1)
+  obtain ⟨c,e,hce,hc,_,hmatch₂⟩ := (hm B).2.1 (x+D+1)
+  let l := (a+b)/2
+  let u := (c+e)/2
+  have h₁ : l ∈ Ioo a b := ⟨by dsimp [l]; linarith [hab.1],by dsimp [l]; linarith [hab.1]⟩
+  have h₂ : u ∈ Ioo c e := ⟨by dsimp [u]; linarith [hce.1],by dsimp [u]; linarith [hce.1]⟩
+  change b ≤ x-D-W-1+W at hb
+  have hcuts : l < x-D ∧ x+D < u := ⟨by linarith [h₁.2],by linarith [h₂.1]⟩
+  let paths (side : Bool) := ∑ r, rowPath S (rowTiles S B 0 (side,r)) o l u
+  have hdiff : paths false - paths true ∈ differences S :=
+    ⟨B,o,l,u,hbase,by linarith [hcuts.1,hcuts.2],by
+      intro z hz
+      rcases (by simpa using hz : z=l ∨ z=u) with rfl | rfl
+      · exact ⟨a,b,hab,hmatch₁,h₁⟩
+      · exact ⟨c,e,hce,hmatch₂,h₂⟩,rfl⟩
+  have hpair : pairRow η (paths false) = pairRow η (paths true) := by
+    apply sub_eq_zero.mp
+    simpa [pairRow,mul_sub,Finset.sum_sub_distrib] using ha _ hdiff
+  by_cases him : ∃ p, ht S p = x-o
+  · obtain ⟨p,hp⟩ := him
+    have calcSide (s : Bool) :
+        (pairRow η (paths s) p : ℝ) = mass S η (if s then G else F) x := by
+      unfold pairRow paths mass
+      simp only [Finset.sum_apply,Finset.mul_sum,coeff_sum,AddMonoidAlgebra.mul_apply_left,Finsupp.sum]
+      push_cast
+      rw [Finset.sum_comm]
+      apply Finset.sum_congr rfl
+      intro r _
+      apply Finset.sum_congr rfl
+      intro i _
+      apply Finset.sum_congr rfl
+      intro q hq
+      rw [path_coefficient S B hbase]
+      have hpq : o+ht S (-q+p) = x-ht S q := by
+        rw [show -q+p = p-q by abel,ht_sub]; linarith
+      rw [hpq]
+      have hr := abs_le.mp (radius_bound S hq)
+      have hsel : (x-ht S q,i) ∈ selected S (rowTiles S B 0 (s,r)) l u ↔
+          (x-ht S q,i) ∈ rowTiles S B 0 (s,r) := by
+        refine ⟨fun h => h.1,fun h => ⟨h,x-ht S q,⟨?_,?_⟩,le_rfl,?_⟩⟩
+        · linarith [hcuts.1,hr.2]
+        · linarith [hcuts.2,hr.1]
+        · linarith [S.hl.1 i]
+      simp only [hsel]
+      cases s <;> dsimp only [B,rowTiles,rowHist,Function.iterate_zero, id_eq, Bool.false_eq_true,if_false,if_true] <;> split_ifs <;> norm_num
+    exact (calcSide false).symm.trans ((congrArg (fun z : Laurent d => (z p : ℝ)) hpair).trans (calcSide true))
+  · have zero (s : Bool) : mass S η (if s then G else F) x = 0 := by
+      by_contra hn
+      obtain ⟨j,hj⟩ := atom_source S hn
+      have hv : x-ht S j.2.2.1 ∈ vertices (rowTiles S B 0 (s,j.1)) := by
+        cases s <;> exact ⟨_,hj⟩
+      have he := (liftData S B o hbase).1 _ _ hv
+      apply him ⟨liftAt S o (x-ht S j.2.2.1) + j.2.2.1,?_⟩
+      rw [ht_add,he]; ring
+    exact (zero false).trans (zero true).symm
+
+private theorem familyMass_continuous (η : Chain d) : Continuous (familyMass S η) := by
+  classical
+  apply continuous_iInf_rng.mpr
+  intro f
+  apply continuous_induced_rng.mpr
+  let term (j : MassIndex S η) (F : Family S) :=
+    tileTerm ((F.1 j.1).1 0).1 j.2.1 (ht S j.2.2.1) (η j.2.1 j.2.2.1) f.1
+  have he (F : Family S) :
+      ∑ᶠ x, mass S η F x * f.1 x = ∑ j, ∑ᶠ x, term j F x := by
+    calc
+      _ = ∑ᶠ x, ∑ j, term j F x := by
+        apply finsum_congr
+        intro x
+        rw [mass_weights,sumWeights,Finset.sum_mul]
+        simp only [decide_eq_true_eq,ite_mul,zero_mul,term,tileTerm,contributes]
+      _ = _ := by
+        apply finsum_sum_comm
+        intro j _
+        obtain ⟨lo,hlo⟩ := f.2.bddBelow
+        obtain ⟨hi,hhi⟩ := f.2.bddAbove
+        let u := ht S j.2.2.1
+        apply (((markedData S (F.1 j.1) 0 0).2 (lo-u) (hi-u+1) j.2.1).image
+          (fun v => v+u)).subset
+        intro x hx
+        change (if (x-u,j.2.1) ∈ ((F.1 j.1).1 0).1 then _ else 0) ≠ 0 at hx
+        split_ifs at hx with h
+        · have hm : x ∈ tsupport (⇑f.1) := subset_closure (right_ne_zero_of_mul hx)
+          exact ⟨x-u,⟨h,by linarith [hlo hm],by linarith [hhi hm]⟩,sub_add_cancel _ _⟩
+        · exact (hx rfl).elim
+  change Continuous (fun F => ∑ᶠ x, mass S η F x * f.1 x)
+  simp_rw [he]
+  apply continuous_finset_sum
+  intro j _
+  exact (tileSum_continuous S _ _ _ _ f.2).comp ((continuous_apply 0).comp
+    (continuous_subtype_val.comp ((continuous_apply j.1).comp continuous_subtype_val)))
+
+private def phaseValue (F : Family S) : solenoid S :=
+  ⟨familyPhase S F,by change familyPhase S F ∈ (↑(solenoid S) : Set (ℕ → Torus d)); rw [← (families S).2.2]; exact mem_range_self F⟩
+
+private theorem phase_onto : Surjective (phaseValue S) := by
+  intro y
+  obtain ⟨F,hF⟩ := (show y.1 ∈ range (familyPhase S) by rw [(families S).2.2]; exact y.2)
+  exact ⟨F,Subtype.ext hF⟩
+
 /-- Lemma 6.2 [le:weighted-factor]. Continuous equivariant factor on the actual solenoid. -/
 theorem weightedFactor (η : Chain d) (ha : Annihilates S η) :
     ∃ Q : solenoid S → PointMeasure, Continuous Q ∧
       (∀ (F : Family S) (y : solenoid S), familyPhase S F = y.1 → mass S η F = (Q y).1) ∧
       (∀ (y z : solenoid S) t, z.1 = y.1-flowline S t → ∀ x, (Q z).1 x = (Q y).1 (x+t)) ∧
-      FiniteRecords Q := by sorry
+      FiniteRecords Q := by
+  classical
+  choose rep hrep using phase_onto S
+  let Q := fun y => familyMass S η (rep y)
+  have heq (F : Family S) (y : solenoid S) (h : familyPhase S F = y.1) :
+      mass S η F = (Q y).1 :=
+    mass_fiber S η ha _ _ (h.trans (congrArg Subtype.val (hrep y)).symm)
+  refine ⟨Q,?_,heq,?_,?_⟩
+  · letI : CompactSpace (Family S) := isCompact_iff_compactSpace.mp (families S).1
+    have hc : Continuous (phaseValue S) := Continuous.subtype_mk
+      ((phaseMap S).1.comp ((continuous_apply (⟨0,(rankExists S).choose_spec.1⟩ : Fin (rank S))).comp continuous_subtype_val)) _
+    apply (hc.isClosedMap.isQuotientMap hc (phase_onto S)).continuous_iff.mpr
+    have hcomp : Q ∘ phaseValue S = familyMass S η :=
+      funext fun F => Subtype.ext (heq F _ rfl).symm
+    rw [hcomp]
+    exact familyMass_continuous S η
+  · intro y z t hz x
+    let F := rep y
+    let Mt : Family S := ⟨_,((families S).2.1 F).1 t⟩
+    have hMt : familyPhase S Mt = z.1 := by
+      rw [hz,← hrep y]
+      exact (phaseMap S).2.2.1 _ _
+    rw [← heq Mt z hMt]
+    change mass S η Mt x = mass S η F (x+t)
+    simp only [mass,Finsupp.sum]
+    apply Finset.sum_congr rfl
+    intro r _
+    apply Finset.sum_congr rfl
+    intro i _
+    apply Finset.sum_congr rfl
+    intro q _
+    change (if ((x-ht S q+t/(S.ρ^0)),i) ∈ ((F.1 r).1 0).1 then _ else _) = _
+    simp [add_sub_right_comm]
+  · intro R hR
+    apply ((mass_records S η) R hR).subset
+    rintro w ⟨y,x,hx,he⟩
+    exact ⟨rep y,x,hx,he⟩
+
 open Filter
 
 private abbrev MassTest := {f : C(ℝ, ℝ) // HasCompactSupport (⇑f)}
@@ -91,6 +514,7 @@ variable {G : Type*} [AddCommGroup G] [TopologicalSpace G] [IsTopologicalAddGrou
   [CompactSpace G] [TopologicalSpace.MetrizableSpace G]
   {ξ : ℝ →+ G} {Q : G → PointMeasure}
 
+omit [TopologicalSpace.MetrizableSpace G] in
 private theorem boundedAtomGaps (hd : DenseRange ξ) (hq : Continuous Q)
     (he : ∀ y t x, (Q (y-ξ t)).1 x = (Q y).1 (x+t))
     {y₀ : G} {x₀ : ℝ} (hn : (Q y₀).1 x₀ ≠ 0) :
@@ -245,7 +669,7 @@ theorem periodic {G : Type*} [AddCommGroup G] [TopologicalSpace G] [IsTopologica
     (he : ∀ y t x, (Q (y-ξ t)).1 x = (Q y).1 (x+t)) (hf : FiniteRecords Q) :
     (∀ y, (Q y).1 = 0) ∨ ∀ y, ∃ t : ℝ, t ≠ 0 ∧ ∀ x, (Q y).1 (x+t) = (Q y).1 x := by
   classical
-  clear hc -- Only density and the translation identity are needed.
+  let _continuousFlow : Continuous ξ := hc
   by_cases hall : ∀ y, (Q y).1 = 0
   · exact Or.inl hall
   right
