@@ -831,14 +831,210 @@ def applySeries (V : Chain d) (H : Fin d → Lattice d → ℚ) (p : Lattice d) 
   ∑ i, (V i).sum fun q a => a * H i (p-q)
 /-- §6 paragraph before Lemma 6.5 [le:boundary-terms]. Local finiteness of the retained one-sided series. -/
 theorem halfSeriesFinite (F : Family S) (A : Cuts S F) (i : Fin d) (b : ℝ) :
-    {p | ht S p ≤ b ∧ halfSeries S F A i p ≠ 0}.Finite := by sorry
+    {p | ht S p ≤ b ∧ halfSeries S F A i p ≠ 0}.Finite := by
+  classical
+  let loc (p : Lattice d) := A.base + ht S p
+  have hi : Injective loc := fun p q h => ht_injective S (by dsimp [loc] at h; linarith)
+  apply (Set.Finite.preimage (f := loc) hi.injOn (finite_iUnion (fun r =>
+    (markedData S (F.1 r) 0 0).2 (A.cut r) (A.base+b+1) i))).subset
+  rintro p ⟨hb,hp⟩
+  obtain ⟨r,_,hr⟩ := Finset.exists_ne_zero_of_sum_ne_zero hp
+  change (if A.cut r ≤ loc p ∧ (loc p,i) ∈ ((F.1 r).1 0).1 then (1:ℚ) else 0) ≠ 0 at hr
+  split_ifs at hr with h
+  · exact mem_iUnion.mpr ⟨r,h.2,h.1,by dsimp [loc]; linarith⟩
+  · exact (hr rfl).elim
+
+private def conv (D : Laurent d) (f : Lattice d → ℚ) (p : Lattice d) :=
+  D.sum fun q a => a * f (p-q)
+
+private theorem conv_add (D E : Laurent d) (f : Lattice d → ℚ) (p : Lattice d) :
+    conv (D+E) f p = conv D f p + conv E f p :=
+  Finsupp.sum_add_index' (fun _ => zero_mul _) (fun _ _ _ => add_mul _ _ _)
+
+private theorem conv_sub (D E : Laurent d) (f : Lattice d → ℚ) (p : Lattice d) :
+    conv (D-E) f p = conv D f p - conv E f p := by
+  apply eq_sub_of_add_eq
+  rw [← conv_add,sub_add_cancel]
+
+private theorem conv_single (q : Lattice d) (a : ℚ) (f : Lattice d → ℚ) (p) :
+    conv (AddMonoidAlgebra.single q a) f p = a*f (p-q) :=
+  Finsupp.sum_single_index (zero_mul _)
+
+private theorem conv_assoc (D E : Laurent d) (f : Lattice d → ℚ) (p) :
+    conv (D*E) f p = conv D (conv E f) p := by
+  induction D using AddMonoidAlgebra.induction_linear with
+  | zero => simp [conv]
+  | add D E hD hE => rw [add_mul,conv_add,conv_add,hD,hE]
+  | single q a =>
+    rw [conv_single]
+    induction E using AddMonoidAlgebra.induction_linear with
+    | zero => simp [conv]
+    | add D E hD hE => rw [mul_add,conv_add,conv_add,mul_add,hD,hE]
+    | single r b =>
+      rw [AddMonoidAlgebra.single_mul_single,conv_single,conv_single,mul_assoc]
+      congr 2
+      abel_nf
+
+private theorem series_smul (D : Laurent d) (V : Chain d) (H : Fin d → Lattice d → ℚ) (p) :
+    applySeries (D • V) H p = conv D (applySeries V H) p := by
+  classical
+  change ∑ i, conv (D*V i) (H i) p = _
+  simp_rw [conv_assoc]
+  unfold conv applySeries
+  simp only [Finsupp.sum,Finset.mul_sum]
+  rw [Finset.sum_comm]
+
+private theorem finite_weighted_half (η : Chain d) (F : Family S) (A : Cuts S F)
+    (hz : mass S η F = 0) : (support (applySeries η (halfSeries S F A))).Finite := by
+  classical
+  obtain ⟨M,hM⟩ := (Set.finite_range A.cut).exists_le
+  let b := M + shiftRadius S η - A.base
+  have below {p : Lattice d} (hp : applySeries η (halfSeries S F A) p ≠ 0) : ht S p ≤ b := by
+    by_contra! h
+    have hmass := congrFun hz (A.base+ht S p)
+    apply hp
+    apply Rat.cast_injective (α := ℝ)
+    push_cast
+    rw [← show mass S η F (A.base+ht S p) = (0:ℝ) from hmass]
+    unfold applySeries halfSeries mass
+    simp only [Finsupp.sum,Rat.cast_sum,Finset.mul_sum,Rat.cast_mul]
+    conv_rhs => rw [Finset.sum_comm]
+    apply Finset.sum_congr rfl
+    intro i _
+    conv_rhs => rw [Finset.sum_comm]
+    apply Finset.sum_congr rfl
+    intro q hq
+    apply Finset.sum_congr rfl
+    intro r _
+    have hcut : A.cut r ≤ A.base + ht S (p-q) := by
+      have hh := abs_le.mp (radius_bound S hq)
+      dsimp [b] at h
+      rw [ht_sub]
+      linarith [hM _ (mem_range_self r),hh.2]
+    rw [ht_sub,← add_sub_assoc] at hcut
+    simp only [ht_sub,← add_sub_assoc,hcut,true_and]
+    split_ifs <;> norm_num
+  apply (finite_iUnion fun i => (η i).support.finite_toSet.biUnion fun q _ =>
+    (halfSeriesFinite S F A i (b-ht S q)).image (fun z => z+q)).subset
+  intro p hp
+  have hb := below hp
+  obtain ⟨i,_,hi⟩ := Finset.exists_ne_zero_of_sum_ne_zero hp
+  obtain ⟨q,hq,hn⟩ := Finset.exists_ne_zero_of_sum_ne_zero hi
+  exact mem_iUnion.mpr ⟨i,mem_iUnion₂.mpr ⟨q,hq,p-q,⟨by rw [ht_sub]; linarith,
+    right_ne_zero_of_mul hn⟩,sub_add_cancel _ _⟩⟩
+
+private theorem ht_step (i : Fin d) : ht S (step i) = S.h i := by
+  simp [ht,height,step,Pi.single_apply,mul_ite]
+
+private theorem row_flux (P : Hull S.σ S.h) (c s : ℝ) (hc : c ∈ vertices P.1) :
+    (∑ i, if c ≤ s-S.h i ∧ (s-S.h i,i) ∈ P.1 then (1:ℚ) else 0) -
+    (∑ i, if c ≤ s ∧ (s,i) ∈ P.1 then (1:ℚ) else 0) = if s=c then -1 else 0 := by
+  classical
+  obtain ⟨x,o,hl⟩ := P.2
+  rw [hl] at hc ⊢
+  let v (k : ℤ) := start S.h x.1 k-o
+  have hm : StrictMono v := fun _ _ h => sub_lt_sub_right (start_mono S x.1 h) o
+  have hsuc (k : ℤ) : v (k+1) = v k + S.h (x.1 k) := by dsimp [v]; rw [start_succ]; ring
+  obtain ⟨_,m,hc⟩ := hc
+  change (c,_) = (v m,_) at hc
+  have hc' := congrArg Prod.fst hc
+  change c = v m at hc'
+  subst c
+  by_cases hv : ∃ n, s = v n
+  · obtain ⟨n,rfl⟩ := hv
+    have same (i : Fin d) : (v n,i) ∈ layout S.h x.1 o ↔ i = x.1 n := by
+      refine ⟨?_,fun h => ⟨n,Prod.ext rfl h⟩⟩
+      rintro ⟨k,hk⟩
+      have hk' : n=k := hm.injective (congrArg Prod.fst hk)
+      simpa [hk'] using congrArg Prod.snd hk
+    have prev (i : Fin d) :
+        v m ≤ v n-S.h i ∧ (v n-S.h i,i) ∈ layout S.h x.1 o ↔ i = x.1 (n-1) ∧ m < n := by
+      constructor
+      · rintro ⟨hle,k,hk⟩
+        have h₁ : v n-S.h i = v k := congrArg Prod.fst hk
+        have h₂ : i = x.1 k := congrArg Prod.snd hk
+        have hh : n=k+1 := hm.injective (by rw [hsuc,← h₂]; linarith)
+        have hmk := hm.le_iff_le.mp (hle.trans_eq h₁)
+        exact ⟨by simpa [hh] using h₂,by omega⟩
+      · rintro ⟨rfl,hmn⟩
+        have he : v n-S.h (x.1 (n-1)) = v (n-1) := by
+          have hh := hsuc (n-1); rw [sub_add_cancel] at hh; linarith
+        exact ⟨he ▸ hm.monotone (by omega),n-1,Prod.ext he rfl⟩
+    simp_rw [prev,same,hm.le_iff_le]
+    simp only [hm.injective.eq_iff]
+    rcases lt_trichotomy n m with hn | rfl | hn <;> simp [*,le_of_lt, not_le_of_gt,ne_of_gt,ne_of_lt]
+  · have noend (i : Fin d) : (s-S.h i,i) ∉ layout S.h x.1 o := by
+      rintro ⟨k,hk⟩
+      have h₁ : s-S.h i = v k := congrArg Prod.fst hk
+      have h₂ : i = x.1 k := congrArg Prod.snd hk
+      apply hv ⟨k+1,?_⟩
+      rw [hsuc,← h₂]; linarith
+    have nostart (i : Fin d) : (s,i) ∉ layout S.h x.1 o := fun ⟨k,hk⟩ => hv ⟨k,congrArg Prod.fst hk⟩
+    simp [noend,nostart,show s ≠ v m from fun h => hv ⟨m,h⟩]
+
+private theorem boundary_half (F : Family S) (A : Cuts S F) (p : Lattice d) :
+    applySeries boundaryRow (halfSeries S F A) p =
+      (-(∑ r, mon (liftAt S A.base (A.cut r))) : Laurent d) p := by
+  classical
+  let B : FamilyPair S := ⟨F,F,rfl⟩
+  have ho : ∃ r, A.base ∈ vertices (rowTiles S B 0 r) := by
+    obtain ⟨r,hr⟩ := A.isBase
+    exact ⟨(false,r),hr⟩
+  have he (r) : ht S (liftAt S A.base (A.cut r)) = A.cut r-A.base :=
+    (liftData S B _ ho).1 (false,r) _ (A.isVertex r)
+  have hc (r) : liftAt S A.base (A.cut r) = p ↔ A.base+ht S p = A.cut r := by
+    rw [← (ht_injective S).eq_iff,he]
+    constructor <;> intro h <;> linarith
+  change ∑ i, conv (mon (step i)-1) (halfSeries S F A i) p = _
+  simp_rw [conv_sub]
+  have hmon (q : Lattice d) (f : Lattice d → ℚ) : conv (mon q) f p = f (p-q) := by
+    rw [show mon q = AddMonoidAlgebra.single q 1 by rfl,conv_single,one_mul]
+  simp_rw [show (1 : Laurent d) = mon 0 by rfl,hmon,sub_zero]
+  unfold halfSeries
+  simp_rw [ht_sub,ht_step,← add_sub_assoc,← Finset.sum_sub_distrib]
+  rw [Finset.sum_comm]
+  change _ = -(∑ r, mon (liftAt S A.base (A.cut r)) : Laurent d) p
+  rw [coeff_sum,← Finset.sum_neg_distrib]
+  apply Finset.sum_congr rfl
+  intro r _
+  rw [Finset.sum_sub_distrib,row_flux S _ _ _ (A.isVertex r)]
+  simp [mon,Finsupp.single_apply,hc,apply_ite]
+
 /-- Lemma 6.5 [le:boundary-terms]. Both finite boundary terms, sign, nonvanishing and final identity. -/
 theorem boundaryTerms (η : Chain d) (F : Family S) (A : Cuts S F) (hz : mass S η F = 0) :
     let H := halfSeries S F A
     let Z : Laurent d := -(∑ r, mon (liftAt S A.base (A.cut r)))
     ∃ Y : Laurent d, (∀ p, applySeries η H p = Y p) ∧
       (∀ p, applySeries boundaryRow H p = Z p) ∧ Z ≠ 0 ∧
-      applySeries (Z • η - Y • boundaryRow) H = 0 := by sorry
+      applySeries (Z • η - Y • boundaryRow) H = 0 := by
+  classical
+  let H := halfSeries S F A
+  let Z : Laurent d := -(∑ r, mon (liftAt S A.base (A.cut r)))
+  let Y : Laurent d := Finsupp.ofSupportFinite _ (finite_weighted_half S η F A hz)
+  have hy : ∀ p, applySeries η H p = Y p := fun _ => rfl
+  have hb : ∀ p, applySeries boundaryRow H p = Z p := boundary_half S F A
+  refine ⟨Y,hy,hb,?_,?_⟩
+  · let r : Fin (rank S) := ⟨0,(rankExists S).choose_spec.1⟩
+    let q := liftAt S A.base (A.cut r)
+    intro he
+    have he' := congrArg (fun D : Laurent d => D q) he
+    change -(∑ j, mon (liftAt S A.base (A.cut j)) : Laurent d) q = 0 at he'
+    rw [coeff_sum,neg_eq_zero] at he'
+    have hpos : (0:ℚ) < ∑ j, mon (liftAt S A.base (A.cut j)) q := by
+      apply Finset.sum_pos'
+      · intro j _; simp [mon,Finsupp.single_apply]; split <;> norm_num
+      · exact ⟨r,Finset.mem_univ _,by simp [q,mon]⟩
+    exact hpos.ne' he'
+  · funext p
+    change ∑ i, conv ((Z • η) i - (Y • boundaryRow) i) (H i) p = 0
+    simp_rw [conv_sub]
+    rw [Finset.sum_sub_distrib]
+    change applySeries (Z • η) H p - applySeries (Y • boundaryRow) H p = 0
+    rw [series_smul,series_smul,funext hy,funext hb]
+    have hconv (D E : Laurent d) : conv D (⇑E) p = (D*E) p := by
+      simp only [conv,AddMonoidAlgebra.mul_apply_left,sub_eq_add_neg,add_comm]
+    rw [hconv,hconv,mul_comm,sub_self]
+
 /-- Lemma 6.6 [le:onesided]. No nonzero Laurent-polynomial row relation. -/
 theorem oneSided (F : Family S) (A : Cuts S F) (V : Chain d)
     (hv : applySeries V (halfSeries S F A) = 0) : V = 0 := by sorry
