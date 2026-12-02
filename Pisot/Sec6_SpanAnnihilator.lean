@@ -515,7 +515,7 @@ variable {G : Type*} [AddCommGroup G] [TopologicalSpace G] [IsTopologicalAddGrou
   {ξ : ℝ →+ G} {Q : G → PointMeasure}
 
 omit [TopologicalSpace.MetrizableSpace G] in
-private theorem boundedAtomGaps (hd : DenseRange ξ) (hq : Continuous Q)
+private theorem boundedAtomGaps (hc : Continuous ξ) (hd : DenseRange ξ) (hq : Continuous Q)
     (he : ∀ y t x, (Q (y-ξ t)).1 x = (Q y).1 (x+t))
     {y₀ : G} {x₀ : ℝ} (hn : (Q y₀).1 x₀ ≠ 0) :
     ∃ L : ℝ, 0 < L ∧ ∀ y c, ∃ x, |x-c| ≤ L ∧ (Q y).1 x ≠ 0 := by
@@ -526,7 +526,8 @@ private theorem boundedAtomGaps (hd : DenseRange ξ) (hq : Continuous Q)
   have hnU : U.Nonempty := ⟨y₀, hval.trans_ne hn⟩
   let V := fun t : ℝ => (fun y : G => y - ξ t) ⁻¹' U
   obtain ⟨T, hT⟩ := isCompact_univ.elim_finite_subcover V
-    (fun t => hU.preimage (continuous_id.sub continuous_const)) (by
+    (fun t => (hU.preimage (continuous_fst.sub (hc.comp continuous_snd))).preimage
+      (continuous_id.prodMk (continuous_const (y := t)))) (by
       intro y _
       have hden := (Homeomorph.subLeft y).surjective.denseRange.comp hd
         (Homeomorph.subLeft y).continuous
@@ -669,7 +670,6 @@ theorem periodic {G : Type*} [AddCommGroup G] [TopologicalSpace G] [IsTopologica
     (he : ∀ y t x, (Q (y-ξ t)).1 x = (Q y).1 (x+t)) (hf : FiniteRecords Q) :
     (∀ y, (Q y).1 = 0) ∨ ∀ y, ∃ t : ℝ, t ≠ 0 ∧ ∀ x, (Q y).1 (x+t) = (Q y).1 x := by
   classical
-  let _continuousFlow : Continuous ξ := hc
   by_cases hall : ∀ y, (Q y).1 = 0
   · exact Or.inl hall
   right
@@ -678,7 +678,7 @@ theorem periodic {G : Type*} [AddCommGroup G] [TopologicalSpace G] [IsTopologica
   obtain ⟨x₀, hx⟩ : ∃ x, (Q y₀).1 x ≠ 0 := by
     by_contra! h
     exact hn (funext h)
-  obtain ⟨L, hL, hgap⟩ := boundedAtomGaps hd hq he hx
+  obtain ⟨L, hL, hgap⟩ := boundedAtomGaps hc hd hq he hx
   intro y
   let R := 2*L+2
   have hU := uniformRecords hq hf (R := R) (by dsimp [R]; positivity)
@@ -1035,7 +1035,442 @@ theorem boundaryTerms (η : Chain d) (F : Family S) (A : Cuts S F) (hz : mass S 
       simp only [conv,AddMonoidAlgebra.mul_apply_left,sub_eq_add_neg,add_comm]
     rw [hconv,hconv,mul_comm,sub_self]
 
+private theorem block_snoc (x : ℤ → Fin d) (m : ℤ) (n : ℕ) :
+    block x m (n+1) = block x m n ++ [x (m+n)] := by
+  simp [block,List.range_succ]
+
+private theorem block_length (x : ℤ → Fin d) (m : ℤ) (n : ℕ) : (block x m n).length = n := by
+  simp [block]
+
+private theorem ht_counts (w : List (Fin d)) : ht S (ab w) = lengthH S.h w := by
+  induction w with
+  | nil => simp [ht,height,ab,lengthH]
+  | cons i w ih =>
+    have he : ab (i::w) = ab w + step i := by
+      funext j
+      by_cases he : i=j <;> simp [ab,step,he,Ne.symm]
+    rw [he,ht_add,ht_step,ih]
+    simp [lengthH,add_comm]
+
+private theorem start_prefix (x : ℤ → Fin d) (m : ℤ) (n : ℕ) :
+    start S.h x (m+n) = start S.h x m + lengthH S.h (block x m n) := by
+  induction n with
+  | zero => simp [block,lengthH]
+  | succ n ih =>
+    rw [Nat.cast_succ,← add_assoc,start_succ,ih,block_snoc]
+    simp [lengthH,add_assoc]
+
+private structure Ray (S : Setting d) where
+  seq : Omega S.σ
+  first : ℤ
+  origin : Lattice d
+
+private def rayWord (r : Ray S) (n : ℕ) := block r.seq.1 r.first n
+private def rayLabel (r : Ray S) (n : ℕ) := r.seq.1 (r.first+n)
+private def rayPoint (r : Ray S) (n : ℕ) := r.origin + ab (rayWord S r n)
+
+private theorem rays (F : Family S) (A : Cuts S F) :
+    ∃ r : Fin (rank S) → Ray S, ∀ a i p,
+      (A.cut a ≤ A.base+ht S p ∧ (A.base+ht S p,i) ∈ ((F.1 a).1 0).1) ↔
+        ∃ n, p = rayPoint S (r a) n ∧ i = rayLabel S (r a) n := by
+  classical
+  choose x off layout_eq using fun a => ((F.1 a).1 0).2
+  have hm (a) : ∃ m : ℤ, A.cut a = start S.h (x a).1 m-off a := by
+    obtain ⟨i,hi⟩ := A.isVertex a
+    rw [layout_eq] at hi
+    obtain ⟨m,hm⟩ := hi
+    exact ⟨m,congrArg Prod.fst hm⟩
+  choose m hm using hm
+  let B : FamilyPair S := ⟨F,F,rfl⟩
+  have ho : ∃ r, A.base ∈ vertices (rowTiles S B 0 r) := by
+    obtain ⟨a,ha⟩ := A.isBase
+    exact ⟨(false,a),ha⟩
+  let r := fun a => (⟨x a,m a,liftAt S A.base (A.cut a)⟩ : Ray S)
+  have he (a n) : A.base+ht S (rayPoint S (r a) n) = start S.h (x a).1 (m a+n)-off a := by
+    rw [rayPoint,ht_add,ht_counts,start_prefix]
+    have h := (liftData S B _ ho).1 (false,a) _ (A.isVertex a)
+    dsimp [r,rayWord]
+    rw [h,hm]; ring
+  refine ⟨r,?_⟩
+  intro a i p
+  rw [layout_eq]
+  constructor
+  · rintro ⟨hc,k,hk⟩
+    have hs : A.base+ht S p = start S.h (x a).1 k-off a := congrArg Prod.fst hk
+    have hmk : m a ≤ k := (start_mono S _).le_iff_le.mp (by linarith [hm a])
+    let n := (k-m a).toNat
+    have hkn : m a + (n:ℤ) = k := by dsimp [n]; omega
+    refine ⟨n,ht_injective S (by linarith [show A.base+ht S (rayPoint S (r a) n) = _ from (he a n).trans (by rw [hkn])]),?_⟩
+    change i = (x a).1 (m a+n)
+    rw [hkn]; exact congrArg Prod.snd hk
+  · rintro ⟨n,rfl,rfl⟩
+    rw [he]
+    exact ⟨by rw [hm]; exact sub_le_sub_right ((start_mono S _).monotone (by omega)) _,_,rfl⟩
+
+private def grade (u : Fin d → ℤ) : Lattice d →+ ℤ where
+  toFun p := ∑ i, u i*p i
+  map_zero' := by simp
+  map_add' p q := by simp [mul_add,Finset.sum_add_distrib]
+
+private theorem positive_grade (D : Laurent d) :
+    ∃ u : Fin d → ℤ, (∀ i, 0 < u i) ∧ Set.InjOn (grade u) D.support := by
+  classical
+  let enc := fun p : Lattice d => ∑ i : Fin d, Polynomial.monomial i.val (p i)
+  have hcoeff (p : Lattice d) (i : Fin d) : (enc p).coeff i = p i := by
+    simp [enc,Polynomial.coeff_monomial,Fin.val_inj]
+  have avoid (p q : D.support) : ∀ᶠ B : ℤ in atTop, p ≠ q → (enc p).eval B ≠ (enc q).eval B := by
+    by_cases h : p=q
+    · simp [h]
+    have hne : enc p - enc q ≠ 0 := by
+      intro he
+      apply h
+      exact Subtype.ext (funext fun i => (hcoeff _ i).symm.trans
+        ((congrArg (fun P : Polynomial ℤ => P.coeff i) (sub_eq_zero.mp he)).trans (hcoeff _ i)))
+    obtain ⟨M,hM⟩ := (Polynomial.finite_setOf_isRoot hne).exists_le
+    filter_upwards [eventually_gt_atTop M] with B hB _
+    intro he
+    exact (not_le_of_gt hB) (hM B (by simpa [Polynomial.IsRoot,Polynomial.eval_sub] using sub_eq_zero.mpr he))
+  obtain ⟨B,hB,hsep⟩ := ((eventually_gt_atTop (0:ℤ)).and
+    (eventually_all.mpr fun p => eventually_all.mpr (avoid p))).exists
+  refine ⟨fun i => B^i.val, fun _ => pow_pos hB _, ?_⟩
+  intro p hp q hq h
+  by_contra hn
+  apply hsep ⟨p,hp⟩ ⟨q,hq⟩ (fun he => hn (congrArg Subtype.val he))
+  simpa [enc,Polynomial.eval_finset_sum,grade,mul_comm] using h
+
+private theorem grade_succ (u : Fin d → ℤ) (r : Ray S) (n : ℕ) :
+    grade u (rayPoint S r (n+1)) = grade u (rayPoint S r n) + u (rayLabel S r n) := by
+  have h : ab (rayWord S r (n+1)) = ab (rayWord S r n) + step (rayLabel S r n) := by
+    funext j
+    simp [rayWord,rayLabel,block_snoc,ab,step,Pi.single_apply,List.count_cons,eq_comm (a := r.seq.1 _) (b := j)]
+  rw [rayPoint,h,← add_assoc,map_add]
+  simp [rayPoint,grade,step,Pi.single_apply,mul_ite]
+
+private theorem grade_mono {u : Fin d → ℤ} (hu : ∀ i, 0 < u i) (r : Ray S) :
+    StrictMono fun n => grade u (rayPoint S r n) :=
+  strictMono_nat_of_lt_succ fun n => by rw [grade_succ]; linarith [hu (rayLabel S r n)]
+
+private theorem grade_unbounded {u : Fin d → ℤ} (hu : ∀ i, 0 < u i) (r : Ray S) (N : ℤ) :
+    ∃ n, N < grade u (rayPoint S r n) := by
+  have h (n : ℕ) : grade u (rayPoint S r 0)+n ≤ grade u (rayPoint S r n) := by
+    induction n with
+    | zero => simp
+    | succ n ih => rw [grade_succ,Nat.cast_succ]; linarith [hu (rayLabel S r n)]
+  exact ⟨(N-grade u (rayPoint S r 0)+1).toNat,by have := h (N-grade u (rayPoint S r 0)+1).toNat; omega⟩
+
+private def stop {u : Fin d → ℤ} (hu : ∀ i, 0 < u i) (r : Ray S) (N : ℤ) :=
+  Nat.find (grade_unbounded S hu r N)
+
+private theorem before_stop {u : Fin d → ℤ} (hu : ∀ i, 0 < u i) (r : Ray S) (N : ℤ) (n : ℕ) :
+    grade u (rayPoint S r n) ≤ N ↔ n < stop S hu r N := by
+  constructor
+  · intro hn
+    by_contra! h
+    exact (not_lt_of_ge hn) ((Nat.find_spec (grade_unbounded S hu r N)).trans_le
+      ((grade_mono S hu r).monotone h))
+  · intro hn
+    exact le_of_not_gt (Nat.find_min (grade_unbounded S hu r N) hn)
+
+private def countTo {u : Fin d → ℤ} (hu : ∀ i, 0 < u i) (r : Fin (rank S) → Ray S)
+    (i : Fin d) (N : ℤ) : ℚ := ∑ a, ab (rayWord S (r a) (stop S hu (r a) N)) i
+
+private theorem count_prefix (r : Ray S) (i : Fin d) (n : ℕ) :
+    (ab (rayWord S r n) i : ℚ) = ∑ k ∈ Finset.range n, if i=rayLabel S r k then 1 else 0 := by
+  induction n with
+  | zero => simp [rayWord,block,ab]
+  | succ n ih =>
+    rw [Finset.sum_range_succ,← ih]
+    simp [rayWord,rayLabel,block_snoc,ab,List.count_cons,eq_comm (a := r.seq.1 _) (b := i)]
+
+private theorem specialized_counts (F : Family S) (A : Cuts S F) (V : Chain d)
+    (hv : applySeries V (halfSeries S F A) = 0)
+    {u : Fin d → ℤ} (hu : ∀ i, 0 < u i) :
+    ∃ r : Fin (rank S) → Ray S, ∀ N : ℤ,
+      ∑ i, (V i).sum (fun q a => a * countTo S hu r i (N-grade u q)) = 0 := by
+  classical
+  obtain ⟨r,hr⟩ := rays S F A
+  refine ⟨r,fun N => ?_⟩
+  let loc (a : Fin (rank S)) (q : Lattice d) (n : ℕ) := rayPoint S (r a) n + q
+  let I (a : Fin (rank S)) (q : Lattice d) := Finset.range (stop S hu (r a) (N-grade u q))
+  let T := Finset.univ.biUnion fun i => (V i).support.biUnion fun q =>
+    Finset.univ.biUnion fun a => (I a q).image (loc a q)
+  have incl (i) (q) (hq : q ∈ (V i).support) (a) : (I a q).image (loc a q) ⊆ T := by
+    intro p hp
+    exact Finset.mem_biUnion.mpr ⟨i,Finset.mem_univ _,Finset.mem_biUnion.mpr
+      ⟨q,hq,Finset.mem_biUnion.mpr ⟨a,Finset.mem_univ _,hp⟩⟩⟩
+  have bound {p} (hp : p ∈ T) : grade u p ≤ N := by
+    obtain ⟨i,_,hp⟩ := Finset.mem_biUnion.mp hp
+    obtain ⟨q,_,hp⟩ := Finset.mem_biUnion.mp hp
+    obtain ⟨a,_,hp⟩ := Finset.mem_biUnion.mp hp
+    obtain ⟨n,hn,rfl⟩ := Finset.mem_image.mp hp
+    exact (by dsimp only [loc]; rw [map_add]; linarith [(before_stop S hu (r a) _ n).mpr (Finset.mem_range.mp hn)])
+  have coeff (i) (q) (hq : q ∈ (V i).support) :
+      ∑ p ∈ T, halfSeries S F A i (p-q) = countTo S hu r i (N-grade u q) := by
+    simp only [halfSeries,countTo]
+    rw [Finset.sum_comm]
+    apply Finset.sum_congr rfl
+    intro a _
+    simp_rw [hr]
+    rw [count_prefix]
+    let term := fun p : Lattice d => if ∃ n, p-q = rayPoint S (r a) n ∧ i = rayLabel S (r a) n
+      then (1:ℚ) else 0
+    change ∑ p ∈ T, term p = _
+    rw [← Finset.sum_subset (incl i q hq a) (by
+      intro p hp hout
+      apply if_neg
+      rintro ⟨n,hpos,_⟩
+      apply hout
+      have he : loc a q n = p := by dsimp [loc]; rw [← hpos]; abel
+      exact Finset.mem_image.mpr ⟨n,Finset.mem_range.mpr ((before_stop S hu _ _ _).mp
+        (by rw [← hpos,map_sub]; linarith [bound hp])),he⟩)]
+    have hinj : Injective (rayPoint S (r a)) := fun _ _ h =>
+      (grade_mono S hu (r a)).injective (congrArg (grade u) h)
+    rw [Finset.sum_image (show InjOn (loc a q) _ from fun _ _ _ _ h => hinj (add_right_cancel h))]
+    apply Finset.sum_congr rfl
+    intro n _
+    simp [term,loc,hinj.eq_iff]
+  calc
+    _ = ∑ i, ∑ q ∈ (V i).support, ∑ p ∈ T, V i q * halfSeries S F A i (p-q) := by
+      unfold Finsupp.sum
+      apply Finset.sum_congr rfl
+      intro i _
+      apply Finset.sum_congr rfl
+      intro q hq
+      dsimp only
+      rw [← coeff i q hq,Finset.mul_sum]
+    _ = ∑ p ∈ T, applySeries V (halfSeries S F A) p := by
+      unfold applySeries Finsupp.sum
+      conv_lhs => enter [2,i]; rw [Finset.sum_comm]
+      rw [Finset.sum_comm]
+    _ = 0 := by simp [hv]
+
+/-- Action of a polynomial on cumulative counts by backward integer shifts. -/
+private def shifts (f : ℤ → ℚ) (N : ℤ) : Polynomial ℚ →+ ℚ where
+  toFun P := P.sum fun k a => a*f (N-k)
+  map_zero' := by simp
+  map_add' P Q := Polynomial.sum_add_index _ _ _ (by simp) (by intros; rw [add_mul])
+
+private theorem shifts_monomial (f : ℤ → ℚ) (N : ℤ) (k : ℕ) (a : ℚ) :
+    shifts f N (Polynomial.monomial k a) = a*f (N-k) :=
+  Polynomial.sum_monomial_index a (fun k a => a*f (N-k)) (zero_mul _)
+
+private def shiftRow (P : Fin d → Polynomial ℚ) (f : Fin d → ℤ → ℚ) (N : ℤ) :=
+  ∑ i, shifts (f i) N (P i)
+
+private theorem shifted_polynomials (V : Chain d) {i₀ : Fin d} (hV : V i₀ ≠ 0)
+    {u : Fin d → ℤ} (hinj : InjOn (grade u) (V i₀).support)
+    {f : Fin d → ℤ → ℚ}
+    (hv : ∀ N : ℤ, ∑ i, (V i).sum (fun q a => a * f i (N-grade u q)) = 0) :
+    ∃ P : Fin d → Polynomial ℚ, P i₀ ≠ 0 ∧ ∀ N, shiftRow P f N = 0 := by
+  classical
+  obtain ⟨L,hL⟩ := ((Finset.univ.biUnion (fun i => (V i).support)).finite_toSet.image (grade u)).exists_ge
+  have hb (i q) (hq : q ∈ (V i).support) : L ≤ grade u q :=
+    hL _ ⟨q,Finset.mem_biUnion.mpr ⟨i,Finset.mem_univ _,hq⟩,rfl⟩
+  let e := fun q => (grade u q-L).toNat
+  have he (i q) (hq : q ∈ (V i).support) : (e q : ℤ) = grade u q-L := Int.toNat_of_nonneg (sub_nonneg.mpr (hb _ _ hq))
+  let P (i) := ∑ q ∈ (V i).support, Polynomial.monomial (e q) (V i q)
+  refine ⟨P,?_,fun N => ?_⟩
+  · obtain ⟨q,hq⟩ := Finsupp.support_nonempty_iff.mpr hV
+    intro hzero
+    have hc := congrArg (fun p : Polynomial ℚ => p.coeff (e q)) hzero
+    simp only [P,Polynomial.finset_sum_coeff,Polynomial.coeff_zero,Polynomial.coeff_monomial] at hc
+    rw [Finset.sum_eq_single q] at hc
+    · exact (Finsupp.mem_support_iff.mp hq) (by simpa using hc)
+    · intro p hp hne
+      exact if_neg fun h => hne (hinj hp hq (by have hh := congrArg (fun n : ℕ => (n:ℤ)) h; simpa [he _ _ hp,he _ _ hq] using hh))
+    · simp [hq]
+  · rw [← hv (N+L)]
+    simp only [shiftRow,P,map_sum,shifts_monomial,Finsupp.sum]
+    apply Finset.sum_congr rfl
+    intro i _
+    apply Finset.sum_congr rfl
+    intro q hq
+    rw [he i q hq]; ring_nf
+
+private theorem shifts_X_mul (P : Polynomial ℚ) (f : ℤ → ℚ) (N : ℤ) :
+    shifts f N (Polynomial.X * P) = shifts f (N-1) P := by
+  conv_lhs => rw [P.as_sum_support,Finset.mul_sum,map_sum]
+  conv_rhs => rw [P.as_sum_support,map_sum]
+  apply Finset.sum_congr rfl
+  intro k _
+  rw [Polynomial.X_mul_monomial,shifts_monomial,shifts_monomial]
+  push_cast; ring_nf
+
+private theorem cancel_shifts (P : Fin d → Polynomial ℚ) {i₀ : Fin d} (hne : P i₀ ≠ 0)
+    {f : Fin d → ℤ → ℚ} (low : ∃ L, ∀ i n, n < L → f i n = 0)
+    (hz : ∀ N, shiftRow P f N = 0) :
+    ∃ U : Fin d → Polynomial ℚ, (∃ i, (U i).eval 1 ≠ 0) ∧ ∀ N, shiftRow U f N = 0 := by
+  classical
+  by_cases hn : ∃ i, (P i).eval 1 ≠ 0
+  · exact ⟨P,hn,hz⟩
+  push_neg at hn
+  choose D hD using fun i => Polynomial.dvd_iff_isRoot.mpr (hn i)
+  have hD₀ : D i₀ ≠ 0 := by intro h; exact hne (by simp [hD i₀,h])
+  have decrease : (D i₀).natDegree < (P i₀).natDegree := by
+    rw [hD,Polynomial.natDegree_mul (Polynomial.X_sub_C_ne_zero _) hD₀,Polynomial.natDegree_X_sub_C]
+    omega
+  apply cancel_shifts D hD₀ low
+  have diff (N : ℤ) : shiftRow D f (N-1) = shiftRow D f N := by
+    apply sub_eq_zero.mp
+    simpa only [shiftRow,hD,sub_mul,map_sub,Polynomial.C_1,one_mul,shifts_X_mul,Finset.sum_sub_distrib] using hz N
+  obtain ⟨L,hL⟩ := low
+  have zero {N : ℤ} (hN : N < L) : shiftRow D f N = 0 := by
+    unfold shiftRow
+    apply Finset.sum_eq_zero
+    intro i _
+    change (D i).sum (fun k a => a*f i (N-k)) = 0
+    apply Finset.sum_eq_zero
+    intro k _
+    dsimp only
+    rw [hL i (N-k) (by omega),mul_zero]
+  intro N
+  have induction' (k : ℕ) : shiftRow D f (L-1+k) = 0 := by
+    induction k with
+    | zero => exact zero (by simp)
+    | succ k ih =>
+      rw [← diff]
+      simpa only [Nat.cast_succ,show L-1+((k:ℤ)+1)-1 = L-1+k by ring] using ih
+  by_cases hN : N < L
+  · exact zero hN
+  simpa only [Int.toNat_of_nonneg (by omega : 0 ≤ N-(L-1)),add_sub_cancel] using induction' (N-(L-1)).toNat
+termination_by (P i₀).natDegree
+
+private def meanGrade (u : Fin d → ℤ) := ∑ i, (u i : ℝ)*freq S.ν i
+
+private theorem meanGrade_pos {u : Fin d → ℤ} (hu : ∀ i, 0 < u i) : 0 < meanGrade S u := by
+  apply Finset.sum_pos
+  · intro i _
+    exact mul_pos (by exact_mod_cast hu i) (lt_of_le_of_ne (ENNReal.toReal_nonneg)
+      ((independent S).2.1.ne_zero i).symm)
+  · exact ⟨⟨0,by have := S.two; omega⟩,Finset.mem_univ _⟩
+
+private theorem ray_balance (r : Ray S) :
+    ∃ B : ℝ, ∀ n i, |(ab (rayWord S r n) i : ℝ) - n*freq S.ν i| ≤ B := by
+  obtain ⟨B,hB⟩ := balance S
+  refine ⟨B,fun n i => ?_⟩
+  have hw : (rayWord S r n).length = n := block_length _ _ _
+  have legal : Legal S.σ (rayWord S r n) := ⟨_,r.seq.2,r.first,by rw [hw]; rfl⟩
+  have h := (coordinate_bound _ i).trans ((hB _ legal).2.1)
+  simpa only [Pi.sub_apply,Pi.smul_apply,smul_eq_mul,hw] using h
+
+private theorem grade_error (u : Fin d → ℤ) (r : Ray S) :
+    ∃ E : ℝ, ∀ n, |(grade u (rayPoint S r n) : ℝ) - n*meanGrade S u| ≤ E := by
+  obtain ⟨B,hB⟩ := ray_balance S r
+  refine ⟨|(grade u r.origin : ℝ)| + ∑ i, |(u i:ℝ)| * B,fun n => ?_⟩
+  have he : (grade u (rayPoint S r n) : ℝ) - n*meanGrade S u =
+      (grade u r.origin : ℝ) + ∑ i, (u i : ℝ)*((ab (rayWord S r n) i : ℝ)-n*freq S.ν i) := by
+    simp [rayPoint,grade,meanGrade,Finset.mul_sum,mul_sub,Finset.sum_add_distrib,Finset.sum_sub_distrib,
+      mul_add,mul_left_comm]; ring
+  rw [he]
+  apply (abs_add_le _ _).trans
+  apply add_le_add_left
+  apply (Finset.abs_sum_le_sum_abs _ _).trans
+  apply Finset.sum_le_sum
+  intro i _
+  rw [abs_mul]
+  exact mul_le_mul_of_nonneg_left (hB n i) (abs_nonneg _)
+
+private theorem bounded_ratio {f : ℕ → ℝ} {a B : ℝ} (h : ∀ n, |f n-(n:ℝ)*a| ≤ B) :
+    Tendsto (fun n : ℕ => f n/n) atTop (𝓝 a) := by
+  rw [tendsto_iff_norm_sub_tendsto_zero]
+  apply squeeze_zero_norm' _ (tendsto_const_div_atTop_nhds_zero_nat B)
+  filter_upwards [eventually_gt_atTop 0] with n hn
+  have hp : (0:ℝ) < n := by exact_mod_cast hn
+  rw [norm_norm,Real.norm_eq_abs,show f n/n-a = (f n-n*a)/n by field_simp,
+    abs_div,abs_of_pos hp]
+  exact div_le_div_of_nonneg_right (h n) hp.le
+
+private theorem ray_density {u : Fin d → ℤ} (hu : ∀ i, 0 < u i)
+    (r : Ray S) (i : Fin d) (k : ℕ) :
+    Tendsto (fun n : ℕ => (ab (rayWord S r (stop S hu r ((n:ℤ)-k))) i : ℝ)/n)
+      atTop (𝓝 (freq S.ν i/meanGrade S u)) := by
+  let α := meanGrade S u
+  have hα : 0 < α := meanGrade_pos S hu
+  obtain ⟨E,hE⟩ := grade_error S u r
+  obtain ⟨B,hB⟩ := ray_balance S r
+  obtain ⟨M,hM⟩ := (Set.finite_range u).exists_le
+  let s (n : ℕ) := stop S hu r ((n:ℤ)-k)
+  let K := |E| + |(M:ℝ)| + |(grade u (rayPoint S r 0) : ℝ)| + k + 1
+  have hstop (n : ℕ) : |(s n:ℝ)*α-n| ≤ K := by
+    have hh := abs_le.mp (hE (s n))
+    have hlo : (n:ℤ)-k < grade u (rayPoint S r (s n)) := Nat.find_spec (grade_unbounded S hu r ((n:ℤ)-k))
+    have hhi : grade u (rayPoint S r (s n)) ≤ max (grade u (rayPoint S r 0)) ((n:ℤ)-k+M) := by
+      cases h : s n with
+      | zero => exact le_max_left _ _
+      | succ m =>
+        have hb := (before_stop S hu r ((n:ℤ)-k) m).mpr (show m < s n by omega)
+        rw [grade_succ]
+        exact (add_le_add hb (hM _ (mem_range_self _))).trans (le_max_right _ _)
+    change |(s n:ℝ)*meanGrade S u-n| ≤ _
+    dsimp only [K]
+    rw [abs_le]
+    have hlow : (n:ℝ)-k < (grade u (rayPoint S r (s n)):ℝ) := by exact_mod_cast hlo
+    rcases le_max_iff.mp hhi with hb | hb
+    · have hhigh : (grade u (rayPoint S r (s n)):ℝ) ≤ grade u (rayPoint S r 0) := by exact_mod_cast hb
+      constructor <;> linarith [le_abs_self E,le_abs_self (grade u (rayPoint S r 0):ℝ),
+        abs_nonneg (M:ℝ), abs_nonneg (grade u (rayPoint S r 0):ℝ), Nat.cast_nonneg (α := ℝ) n]
+    · have hhigh : (grade u (rayPoint S r (s n)):ℝ) ≤ (n:ℝ)-k+M := by exact_mod_cast hb
+      constructor <;> linarith [le_abs_self E,le_abs_self (M:ℝ),abs_nonneg (M:ℝ),
+        abs_nonneg (grade u (rayPoint S r 0):ℝ)]
+  apply bounded_ratio (B := B + K*|freq S.ν i/α|)
+  intro n
+  let f := freq S.ν i
+  have he : (ab (rayWord S r (s n)) i : ℝ) - n*(f/α) =
+      ((ab (rayWord S r (s n)) i : ℝ)-s n*f) + ((s n:ℝ)*α-n)*(f/α) := by field_simp; ring
+  rw [show (ab (rayWord S r (stop S hu r ((n:ℤ)-k))) i : ℝ)-n*(freq S.ν i/meanGrade S u) = _ from he]
+  exact (abs_add_le _ _).trans (add_le_add (hB _ _) (by
+    rw [abs_mul]; exact mul_le_mul_of_nonneg_right (hstop n) (abs_nonneg _)))
+
+private theorem count_density {u : Fin d → ℤ} (hu : ∀ i, 0 < u i) (r : Fin (rank S) → Ray S)
+    (i : Fin d) (k : ℕ) :
+    Tendsto (fun n : ℕ => (countTo S hu r i ((n:ℤ)-k) : ℝ)/n)
+      atTop (𝓝 ((rank S : ℝ)*(freq S.ν i/meanGrade S u))) := by
+  simpa [countTo,Finset.sum_div] using
+    (tendsto_finset_sum Finset.univ fun a _ => ray_density S hu (r a) i k)
+
 /-- Lemma 6.6 [le:onesided]. No nonzero Laurent-polynomial row relation. -/
 theorem oneSided (F : Family S) (A : Cuts S F) (V : Chain d)
-    (hv : applySeries V (halfSeries S F A) = 0) : V = 0 := by sorry
+    (hv : applySeries V (halfSeries S F A) = 0) : V = 0 := by
+  classical
+  by_contra hn
+  obtain ⟨i₀,hi₀⟩ : ∃ i, V i ≠ 0 := by by_contra! h; exact hn (funext h)
+  obtain ⟨u,hu,hinj⟩ := positive_grade (V i₀)
+  obtain ⟨r,hr⟩ := specialized_counts S F A V hv hu
+  let f := countTo S hu r
+  obtain ⟨P,hP,hz⟩ := shifted_polynomials V hi₀ hinj hr
+  have low : ∃ L, ∀ i n, n < L → f i n = 0 := by
+    obtain ⟨L,hL⟩ := (Set.finite_range (fun a => grade u (rayPoint S (r a) 0))).exists_ge
+    refine ⟨L,fun i n hn => ?_⟩
+    unfold f countTo
+    apply Finset.sum_eq_zero
+    intro a _
+    have he : stop S hu (r a) n = 0 := (Nat.find_eq_zero (grade_unbounded S hu (r a) n)).mpr (hn.trans_le (hL _ (mem_range_self a)))
+    simp [he,rayWord,ab,block]
+  obtain ⟨U,⟨j,hj⟩,hU⟩ := cancel_shifts P hP low hz
+  let c := (rank S : ℝ)/meanGrade S u
+  have hc : c ≠ 0 := div_ne_zero (by exact_mod_cast (rankExists S).choose_spec.1.ne') (meanGrade_pos S hu).ne'
+  let term (i : Fin d) (k : ℕ) (n : ℕ) := ((U i).coeff k : ℝ)*((f i ((n:ℤ)-k):ℝ)/n)
+  have lim (i k) : Tendsto (term i k) atTop (𝓝 (((U i).coeff k : ℝ)*(c*freq S.ν i))) := by
+    have h := (count_density S hu r i k).const_mul ((U i).coeff k : ℝ)
+    convert h using 2 <;> dsimp [c,term,f] <;> ring
+  have allLim := tendsto_finset_sum Finset.univ (fun i _ =>
+    tendsto_finset_sum (U i).support (fun k _ => lim i k))
+  have hzsum (n : ℕ) : ∑ i, ∑ k ∈ (U i).support, term i k n = 0 := by
+    have he := congrArg (fun z : ℚ => (z:ℝ)/(n:ℝ)) (hU n)
+    simpa [shiftRow,shifts,Polynomial.sum,f,Finset.sum_div,term,mul_div_assoc] using he
+  simp_rw [hzsum] at allLim
+  have ht := tendsto_nhds_unique allLim (tendsto_const_nhds (x := (0:ℝ)))
+  have eval (i : Fin d) : (((U i).eval (1 : ℚ) : ℚ) : ℝ) = ∑ k ∈ (U i).support, ((U i).coeff k : ℝ) := by
+    simp [Polynomial.eval_eq_sum,Polynomial.sum]
+  have hrel : ∑ i, (U i).eval 1 • freq S.ν i = 0 := by
+    apply (mul_eq_zero.mp (show c * (∑ i, (U i).eval 1 • freq S.ν i) = 0 from ?_)).resolve_left hc
+    rw [← ht]
+    simp only [Rat.smul_def,eval,Finset.sum_mul,Finset.mul_sum]
+    apply Finset.sum_congr rfl
+    intro i _
+    apply Finset.sum_congr rfl
+    intro k _
+    ring
+  exact hj (Fintype.linearIndependent_iff.mp (independent S).2.1 _ hrel j)
+
 end Pisot
