@@ -14,10 +14,6 @@ def rationalize (c : Chain d) : Fin d → RatFuncField d := fun i => algebraMap 
 /-- §6 after Lemma 6.1 [le:span]. Full fraction-field annihilator. -/
 def annihilator : Set (Fin d → RatFuncField d) :=
   {η | ∀ c ∈ differences S, ∑ i, η i * rationalize c i = 0}
-/-- Lemma 6.1 [le:span]. Equality over the fraction field, with the full boundary kernel. -/
-theorem spanCycles :
-    (↑(Submodule.span (RatFuncField d) (rationalize '' differences S)) :
-      Set (Fin d → RatFuncField d)) = {c | ∑ i, rationalize boundaryRow i * c i = 0} := by sorry
 /-- §6, Lemma 6.2 [le:weighted-factor]. Polynomial rows after clearing denominators. -/
 def Annihilates (η : Chain d) := ∀ c ∈ differences S, pairRow η c = 0
 /-- §6 before Lemma 6.2 [le:weighted-factor]. Real signed weights with locally finite nonzero support.
@@ -1452,7 +1448,9 @@ theorem oneSided (F : Family S) (A : Cuts S F) (V : Chain d)
   let term (i : Fin d) (k : ℕ) (n : ℕ) := ((U i).coeff k : ℝ)*((f i ((n:ℤ)-k):ℝ)/n)
   have lim (i k) : Tendsto (term i k) atTop (𝓝 (((U i).coeff k : ℝ)*(c*freq S.ν i))) := by
     have h := (count_density S hu r i k).const_mul ((U i).coeff k : ℝ)
-    convert h using 2 <;> dsimp [c,term,f] <;> ring
+    convert h using 2
+    dsimp [c,term,f]
+    ring
   have allLim := tendsto_finset_sum Finset.univ (fun i _ =>
     tendsto_finset_sum (U i).support (fun k _ => lim i k))
   have hzsum (n : ℕ) : ∑ i, ∑ k ∈ (U i).support, term i k n = 0 := by
@@ -1472,5 +1470,78 @@ theorem oneSided (F : Family S) (A : Cuts S F) (V : Chain d)
     intro k _
     ring
   exact hj (Fintype.linearIndependent_iff.mp (independent S).2.1 _ hrel j)
+
+private theorem polynomial_relation (η : Chain d) (ha : Annihilates S η) :
+    ∃ Z Y : Laurent d, Z ≠ 0 ∧ Z • η = Y • boundaryRow := by
+  obtain ⟨F,_⟩ := phase_onto S 0
+  choose v hv using fun r => vertex_exists S ((F.1 r).1 0)
+  let r : Fin (rank S) := ⟨0,(rankExists S).choose_spec.1⟩
+  let A : Cuts S F := ⟨v r,⟨r,hv r⟩,v,hv⟩
+  obtain ⟨Y,_,_,hZ,hrel⟩ := boundaryTerms S η F A (descent S η ha F)
+  exact ⟨_,Y,hZ,sub_eq_zero.mp (oneSided S F A _ hrel)⟩
+
+private def rowForm (g : Fin d → RatFuncField d) :
+    (Fin d → RatFuncField d) →ₗ[RatFuncField d] RatFuncField d where
+  toFun x := ∑ i, g i*x i
+  map_add' x y := by simp [mul_add,Finset.sum_add_distrib]
+  map_smul' a x := by simp [Finset.mul_sum,mul_left_comm]
+
+private theorem coordinate_form (f : (Fin d → RatFuncField d) →ₗ[RatFuncField d] RatFuncField d)
+    (x : Fin d → RatFuncField d) :
+    f x = ∑ i, f (Pi.single i 1) * x i := by
+  classical
+  calc
+    _ = ∑ i, f (Pi.single i (x i)) := by rw [← map_sum,Finset.univ_sum_single]
+    _ = _ := by
+      apply Finset.sum_congr rfl
+      intro i _
+      rw [show (x i) = x i • (1 : RatFuncField d) by simp,Pi.single_smul,map_smul]
+      simp [mul_comm]
+
+/-- Lemma 6.1 [le:span]. Equality over the fraction field, with the full boundary kernel. -/
+theorem spanCycles :
+    (↑(Submodule.span (RatFuncField d) (rationalize '' differences S)) :
+      Set (Fin d → RatFuncField d)) = {c | ∑ i, rationalize boundaryRow i * c i = 0} := by
+  classical
+  let K := RatFuncField d
+  let emb := algebraMap (Laurent d) K
+  have inj : Injective emb := IsFractionRing.injective _ _
+  let W := Submodule.span K (rationalize '' differences S)
+  have incl : W ≤ LinearMap.ker (rowForm (rationalize (boundaryRow (d := d)))) := by
+    apply Submodule.span_le.mpr
+    rintro _ ⟨v,hv,rfl⟩
+    change ∑ i, emb (boundaryRow i) * emb (v i) = 0
+    simpa only [boundary,pairRow,map_sum,map_mul,map_zero] using congrArg emb (differenceBoundary S v hv)
+  ext x
+  constructor
+  · exact fun hx => incl hx
+  intro hx
+  change ∑ i, emb (boundaryRow i)*x i = 0 at hx
+  by_contra hout
+  obtain ⟨f,hfx,hker⟩ := Submodule.exists_le_ker_of_notMem (p := W) hout
+  let g := fun i : Fin d => f (Pi.single i 1)
+  obtain ⟨b,hb⟩ := IsLocalization.exist_integer_multiples (nonZeroDivisors (Laurent d)) Finset.univ g
+  choose η hη using fun i => hb i (Finset.mem_univ _)
+  have he (i) : emb (η i) = emb (b : Laurent d)*g i := by simpa only [emb,Algebra.smul_def] using hη i
+  have ha : Annihilates S η := by
+    intro v hv
+    apply inj
+    have hz : f (rationalize v) = 0 := hker (Submodule.subset_span ⟨v,hv,rfl⟩)
+    rw [coordinate_form] at hz
+    change ∑ i, g i*emb (v i) = 0 at hz
+    simp only [pairRow,map_sum,map_mul,he,mul_assoc,← Finset.mul_sum,hz,mul_zero,map_zero]
+  obtain ⟨Z,Y,hZ,hr⟩ := polynomial_relation S η ha
+  have coeff (i) : emb Z * (emb (b : Laurent d)*g i) = emb Y * emb (boundaryRow i) := by
+    rw [← he]
+    exact (map_mul emb _ _).symm.trans ((congrArg emb (congrFun hr i)).trans (map_mul emb _ _))
+  have hz : emb Z * (emb (b : Laurent d)*f x) = 0 := by
+    rw [coordinate_form]
+    change emb Z * (emb (b : Laurent d) * ∑ i, g i * x i) = 0
+    calc
+      _ = ∑ i, (emb Z * (emb (b : Laurent d)*g i))*x i := by rw [Finset.mul_sum,Finset.mul_sum]; apply Finset.sum_congr rfl; intro i _; ring
+      _ = emb Y * (∑ i, emb (boundaryRow i)*x i) := by rw [Finset.mul_sum]; simp only [coeff,mul_assoc]
+      _ = 0 := by rw [hx,mul_zero]
+  exact (mul_ne_zero ((map_ne_zero_iff emb inj).mpr hZ)
+    (mul_ne_zero ((map_ne_zero_iff emb inj).mpr (nonZeroDivisors.ne_zero b.2)) hfx)) hz
 
 end Pisot
