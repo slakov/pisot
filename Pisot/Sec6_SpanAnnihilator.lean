@@ -709,8 +709,112 @@ theorem periodic {G : Type*} [AddCommGroup G] [TopologicalSpace G] [IsTopologica
   have hh := congrFun heq (x-a i)
   simpa only [phaseN,he,sub_add_cancel,show x - a i + a j = x + (a j-a i) by ring] using hh.symm
 
+private theorem ht_zsmul (k : ℤ) (p : Lattice d) : ht S (k • p) = (k:ℝ)*ht S p := by
+  simp [ht,height,Finset.mul_sum,mul_left_comm]
+
+private theorem coordinate_bound (v : Fin d → ℝ) (i : Fin d) : |v i| ≤ euclid v := by
+  apply Real.le_sqrt_of_sq_le
+  rw [sq_abs]
+  exact Finset.single_le_sum (fun j _ => sq_nonneg (v j)) (Finset.mem_univ i)
+
+/-- A nonzero scalar multiple of the frequency vector cannot be an integer vector. -/
+private theorem not_integer_frequency (p : Lattice d) {s : ℝ} (hs : s ≠ 0)
+    (h : ∀ i, (p i : ℝ) = s * freq S.ν i) : False := by
+  let i : Fin d := ⟨0,by have := S.two; omega⟩
+  let j : Fin d := ⟨1,by have := S.two; omega⟩
+  have hij : i ≠ j := fun he => Nat.zero_ne_one (congrArg Fin.val he)
+  let a := fun k : Fin d => (if k=i then (p j : ℚ) else 0) - (if k=j then (p i : ℚ) else 0)
+  have he : ∑ k, a k • freq S.ν k = 0 := by
+    simp [a,sub_smul,Finset.sum_sub_distrib,ite_smul,Rat.smul_def,h,mul_comm,mul_left_comm]
+  have hz := Fintype.linearIndependent_iff.mp (independent S).2.1 a he i
+  have hp : (p j : ℚ) = 0 := by simpa [a,hij] using hz
+  have hp' : (p j : ℝ) = 0 := by exact_mod_cast hp
+  exact (mul_ne_zero hs ((independent S).2.1.ne_zero j)) ((h j).symm.trans hp')
+
+private theorem period_forces_zero (η : Chain d) (F : Family S) {t : ℝ} (ht' : t ≠ 0)
+    (hper : ∀ x, mass S η F (x+t) = mass S η F x) : mass S η F = 0 := by
+  classical
+  funext x
+  change mass S η F x = 0
+  by_contra hx
+  have hatom (n : ℕ) : mass S η F (x+(n:ℝ)*t) ≠ 0 := by
+    induction n with
+    | zero => simpa using hx
+    | succ n ih => simpa [Nat.cast_succ,add_mul,← add_assoc,hper] using ih
+  choose idx hits using fun n => atom_source S (hatom n)
+  obtain ⟨j,hj⟩ := Finite.exists_infinite_fiber idx
+  obtain ⟨k,hk,hfix⟩ := extraction_of_frequently_atTop
+    (Nat.frequently_atTop_iff_infinite.mpr (Set.infinite_coe_iff.mp hj))
+  let v (n : ℕ) := x+(k n:ℝ)*t-ht S j.2.2.1
+  have hv (n) : v n ∈ vertices (((F.1 j.1).1 0).1) := by
+    have hh := hits (k n)
+    rw [show idx (k n) = j from hfix n] at hh
+    exact ⟨_,hh⟩
+  obtain ⟨θ,hθ⟩ := contraction S
+  obtain ⟨C,hC⟩ := transverse S θ hθ
+  have hdata (n) := (samePhase S θ C hC).1 _ _ rfl _ (hv n) _ (hv 0)
+  choose z hz using fun n => (hdata n).1.exists
+  let N (n : ℕ) : ℤ := (k n : ℤ) - k 0
+  have hN (n) : 0 ≤ N n := by
+    apply sub_nonneg.mpr
+    exact_mod_cast hk.monotone (Nat.zero_le n)
+  have hN₁ : 0 < N 1 := by dsimp [N]; exact sub_pos.mpr (by exact_mod_cast hk (by decide : 0 < 1))
+  have hdif (n) : v n - v 0 = (N n : ℝ)*t := by simp [v,N]; ring
+  have hheight (n) : ht S (z n) = (N n : ℝ)*t := (hz n).trans (hdif n)
+  have cross (n) : N 1 • z n = N n • z 1 := (ht_injective S) (by rw [ht_zsmul,ht_zsmul,hheight,hheight]; ring)
+  have hpar (i : Fin d) : (z 1 i : ℝ) = (N 1 : ℝ)*t*unitFreq S i := by
+    let e := (z 1 i : ℝ) - (N 1 : ℝ)*t*unitFreq S i
+    have hbound (n) : (N n : ℝ)*|e| ≤ (N 1 : ℝ)*(2*C) := by
+      have hh := (coordinate_bound _ i).trans ((hdata n).2 _ (hz n))
+      change |(z n i : ℝ) - (v n-v 0)*unitFreq S i| ≤ 2*C at hh
+      rw [hdif] at hh
+      have hc : (N 1 : ℝ)*(z n i : ℝ) = (N n : ℝ)*(z 1 i : ℝ) := by
+        exact_mod_cast (show N 1 * z n i = N n * z 1 i by simpa [zsmul_eq_mul] using congrFun (cross n) i)
+      have hn : (0:ℝ) ≤ N n := by exact_mod_cast hN n
+      have h1 : (0:ℝ) ≤ N 1 := by exact_mod_cast hN 1
+      calc
+        _ = |(N n:ℝ)*e| := by rw [abs_mul,abs_of_nonneg hn]
+        _ = |(N 1:ℝ)*((z n i:ℝ)-(N n:ℝ)*t*unitFreq S i)| := by congr 1; dsimp [e]; linear_combination -hc
+        _ ≤ _ := by rw [abs_mul,abs_of_nonneg h1]; exact mul_le_mul_of_nonneg_left hh h1
+    by_contra hne
+    have he : 0 < |e| := abs_pos.mpr (sub_ne_zero.mpr hne)
+    obtain ⟨n,hn⟩ := exists_nat_gt ((N 1 : ℝ)*(2*C)/|e| + k 0)
+    have hkn : (n : ℝ) ≤ k n := by exact_mod_cast hk.id_le n
+    have hlarge : (N 1 : ℝ)*(2*C)/|e| < N n := by dsimp [N] at *; push_cast at *; linarith
+    exact (not_lt_of_ge (hbound n)) ((div_lt_iff₀ he).mp hlarge)
+  have hm := (hullData S).2.2.2.2.2.1
+  refine not_integer_frequency S (z 1) (s := (N 1 : ℝ)*t / meanRoof S.ν S.h)
+    (div_ne_zero (mul_ne_zero (by exact_mod_cast hN₁.ne') ht') hm.ne') (fun i => ?_)
+  rw [hpar,unitFreq]; ring
+
 /-- Lemma 6.4 [le:descent]. Every weight vanishes in every family. -/
-theorem descent (η : Chain d) (ha : Annihilates S η) (F : Family S) : mass S η F = 0 := by sorry
+theorem descent (η : Chain d) (ha : Annihilates S η) (F : Family S) : mass S η F = 0 := by
+  obtain ⟨Q,hc,hval,he,hrec⟩ := weightedFactor S η ha
+  obtain ⟨hcpt,hmet,hline,hmem,hadd,_⟩ := solenoidData S
+  letI := hcpt
+  letI := hmet
+  let ξ : ℝ →+ solenoid S := AddMonoidHom.mk' (fun t => ⟨flowline S t,hmem t⟩)
+    (fun t u => Subtype.ext (hadd t u))
+  have hd : DenseRange ξ := by
+    intro y
+    rw [closure_subtype,← range_comp]
+    have hr : range (Subtype.val ∘ ξ) = range (fun t => (0 : ℕ → Torus d) - flowline S t) := by
+      ext w
+      constructor <;> rintro ⟨t,rfl⟩ <;> refine ⟨-t,?_⟩
+      · change 0 - (ξ (-t)).1 = (ξ t).1
+        simp
+      · change (ξ (-t)).1 = 0 - (ξ t).1
+        simp
+    rw [hr,(phaseMap S).2.2.2.2 _ (solenoid S).zero_mem]
+    exact y.2
+  have h := periodic ξ (hline.subtype_mk hmem) hd Q hc (fun y t => he y (y-ξ t) t rfl) hrec
+  have hF := hval F (phaseValue S F) rfl
+  rcases h with hz | hp
+  · exact hF.trans (hz _)
+  · obtain ⟨t,ht,hp⟩ := hp (phaseValue S F)
+    apply period_forces_zero S η F ht
+    simpa only [hF] using hp
+
 /-- §6, Lemma 6.6 [le:onesided]. A base row vertex and an arbitrary cut vertex in every row. -/
 structure Cuts (F : Family S) where
   base : ℝ
