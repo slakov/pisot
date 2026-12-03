@@ -1,0 +1,74 @@
+name: Lean verification
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check proof sources
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          paths = subprocess.check_output(
+              ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.lean"]
+          )
+          forbidden = r"\b(sorry|admit|unsafe|implemented_by|native_decide|sorryAx|ofReduceBool|trustCompiler)\b"
+          external = Path("Pisot/ExternalAxioms.lean")
+          # Scan comments too. Require the exact five declarations, including unused ones.
+          expected = ["perronFrobenius", "primitiveShift", "cylinderFrequencies",
+                      "kronecker", "periodicTilingCriterion"]
+          for name in paths.split(b"\0"):
+              if not name:
+                  continue
+              path = Path(os.fsdecode(name))
+              source = path.read_text()
+              match = re.search(forbidden, source)
+              if match:
+                  raise SystemExit(f"{path}: forbidden token {match[0]}")
+              declarations = re.findall(r"\baxiom\b\s*(\S*)", source)
+              if declarations != (expected if path == external else []):
+                  raise SystemExit(f"{path}: unexpected axiom declarations {declarations}")
+          PY
+      - name: Install pinned Lean
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+      - name: Get Mathlib cache
+        run: lake exe cache get
+      - name: Build proofs and witnesses
+        run: |
+          lake --wfail build
+          lake --wfail build Pisot.SanityChecks
+      - name: Verify theorem types and exact dependencies
+        run: |
+          lake env lean Verify.lean 2>&1 | tee "$RUNNER_TEMP/axioms.txt"
+          diff -u - "$RUNNER_TEMP/axioms.txt" <<'EXPECTED'
+          'Pisot.pisot' depends on axioms: [propext,
+           Classical.choice,
+           Quot.sound,
+           Pisot.External.cylinderFrequencies,
+           Pisot.External.kronecker,
+           Pisot.External.periodicTilingCriterion,
+           Pisot.External.perronFrobenius,
+           Pisot.External.primitiveShift]
+          'Pisot.transposedLetters' depends on axioms: [propext,
+           Classical.choice,
+           Quot.sound,
+           Pisot.External.cylinderFrequencies,
+           Pisot.External.kronecker,
+           Pisot.External.perronFrobenius,
+           Pisot.External.primitiveShift]
+          EXPECTED

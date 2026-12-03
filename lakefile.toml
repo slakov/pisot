@@ -1,6 +1,6 @@
 name = "pisot"
 version = "0.1.0"
-defaultTargets = ["Pisot"]
+defaultTargets = ["Pisot", "Pisot.SanityChecks"]
 
 [[require]]
 name = "mathlib"
